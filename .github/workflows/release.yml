@@ -83,7 +83,7 @@ jobs:
       - name: Checkout tap
         uses: actions/checkout@v4
         with:
-          repository: nugrazuruspratama/homebrew-tap
+          repository: nugrazurus/homebrew-tap
           token: ${{ secrets.TAP_TOKEN }}
       - name: Generate formula
         env:
