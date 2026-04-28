@@ -1,0 +1,108 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - goos: darwin
+            goarch: amd64
+          - goos: darwin
+            goarch: arm64
+          - goos: linux
+            goarch: amd64
+          - goos: linux
+            goarch: arm64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
+      - name: Build
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          mkdir -p bin
+          go build -ldflags="-X 'main.version=${VERSION}'" -o bin/gitrouter-${GOOS}-${GOARCH} ./cmd/gitrouter
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gitrouter-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: bin/gitrouter-${{ matrix.goos }}-${{ matrix.goarch }}
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: bin
+          merge-multiple: true
+      - name: Create VERSION artifact
+        run: echo "${{ github.ref_name }}" > VERSION
+      - name: Generate checksums
+        run: |
+          cd bin
+          sha256sum * > checksums.txt
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            bin/*
+            VERSION
+          generate_release_notes: true
+      - name: Output checksums
+        id: checksums
+        run: |
+          cd bin
+          echo "darwin_amd64=$(sha256sum gitrouter-darwin-amd64 | cut -d' ' -f1)" >> $GITHUB_OUTPUT
+          echo "darwin_arm64=$(sha256sum gitrouter-darwin-arm64 | cut -d' ' -f1)" >> $GITHUB_OUTPUT
+          echo "linux_amd64=$(sha256sum gitrouter-linux-amd64 | cut -d' ' -f1)" >> $GITHUB_OUTPUT
+          echo "linux_arm64=$(sha256sum gitrouter-linux-arm64 | cut -d' ' -f1)" >> $GITHUB_OUTPUT
+    outputs:
+      version: ${{ github.ref_name }}
+      darwin_amd64: ${{ steps.checksums.outputs.darwin_amd64 }}
+      darwin_arm64: ${{ steps.checksums.outputs.darwin_arm64 }}
+      linux_amd64: ${{ steps.checksums.outputs.linux_amd64 }}
+      linux_arm64: ${{ steps.checksums.outputs.linux_arm64 }}
+
+  update-tap:
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout tap
+        uses: actions/checkout@v4
+        with:
+          repository: nugrazuruspratama/homebrew-tap
+          token: ${{ secrets.TAP_TOKEN }}
+      - name: Generate formula
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+          DARWIN_AMD64: ${{ needs.release.outputs.darwin_amd64 }}
+          DARWIN_ARM64: ${{ needs.release.outputs.darwin_arm64 }}
+          LINUX_AMD64: ${{ needs.release.outputs.linux_amd64 }}
+          LINUX_ARM64: ${{ needs.release.outputs.linux_arm64 }}
+        run: |
+          sed -e "s/@VERSION@/${VERSION#v}/" \
+              -e "s/@DARWIN_AMD64_SHA@/${DARWIN_AMD64}/" \
+              -e "s/@DARWIN_ARM64_SHA@/${DARWIN_ARM64}/" \
+              -e "s/@LINUX_AMD64_SHA@/${LINUX_AMD64}/" \
+              -e "s/@LINUX_ARM64_SHA@/${LINUX_ARM64}/" \
+              Formula/gitrouter.rb.template > Formula/gitrouter.rb
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add Formula/gitrouter.rb
+          git commit -m "Update gitrouter to ${VERSION}"
+          git push
